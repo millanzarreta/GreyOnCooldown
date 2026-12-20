@@ -1,8 +1,8 @@
 -- ------------------------------------------------------------ --
 -- Addon: GreyOnCooldown                                        --
 --                                                              --
--- Version: 2.0.2                                               --
--- WoW Game Version: 12.1.0                                     --
+-- Version: 2.0.3                                               --
+-- WoW Game Version: 12.1.7                                     --
 -- Author: Millán - Sanguino                                    --
 --                                                              --
 -- License: GNU GENERAL PUBLIC LICENSE, Version 3, 29 June 2007 --
@@ -57,7 +57,7 @@ GreyOnCooldown.defaults = {
 }
 
 -- Global variables
-GreyOnCooldown.VERSION = "2.0.2"
+GreyOnCooldown.VERSION = "2.0.3"
 GreyOnCooldown.GCD = 1.88
 GreyOnCooldown.NUM_ACTIONBAR_BUTTONS = NUM_ACTIONBAR_BUTTONS or 12
 GreyOnCooldown.NUM_PET_ACTION_SLOTS = NUM_PET_ACTION_SLOTS or 10
@@ -425,9 +425,8 @@ function GreyOnCooldown:UpdateAllActionButtons()
 			actionButton:GOCUpdateCheck()
 		end
 	end
-	for i = 1, 40 do
-		local actionButton = _G["SpellFlyoutPopupButton"..i]
-		if (actionButton and actionButton.GOCUpdateCheck) then
+	for _, actionButton in ipairs(SpellFlyout.buttons) do
+		if (actionButton.GOCUpdateCheck) then
 			actionButton:GOCUpdateCheck()
 		end
 	end
@@ -546,6 +545,7 @@ end
 -- Main GOC ActionButton Update function to desaturate the entire action icon when the spell is on cooldown or unusable
 GreyOnCooldown.GOCActionButtonUpdateCheck = function(self, isOnGCD)
 	if not(self.icon) then return end
+	if (self.offSpec) then return end
 	local duration
 	local useGCDCurve = false
 	local isActive = false
@@ -566,6 +566,10 @@ GreyOnCooldown.GOCActionButtonUpdateCheck = function(self, isOnGCD)
 	if (action) then
 		if (GreyOnCooldown.db.profile.desaturateUnusableActions or GreyOnCooldown.db.profile.desaturateActionsWithoutResources) then
 			local isUsable, notEnoughMana = C_ActionBar_IsUsableAction(action)
+			if isUsable == nil then
+				self.icon:SetDesaturation(0)
+				return
+			end
 			if (GreyOnCooldown.db.profile.desaturateUnusableActions and not(isUsable or notEnoughMana)) then
 				self.icon:SetDesaturation(1)
 				return
@@ -576,6 +580,10 @@ GreyOnCooldown.GOCActionButtonUpdateCheck = function(self, isOnGCD)
 			end
 		end
 		duration = C_ActionBar_GetActionCooldownDuration(action, true)
+		if not duration then
+			self.icon:SetDesaturation(0)
+			return
+		end
 		if duration:HasSecretValues() then
 			local actionInfoType, actionInfoID, actionInfoSubType = GetActionInfo(action)
 			if actionInfoType == "item" then
@@ -721,7 +729,8 @@ function GreyOnCooldown:HookGOCActionButtonUpdate(button)
 		button.GOCUpdateCheck = ActionButton_GreyOnCooldown_UpdateCheck
 		GREYONCOOLDOWN_UPDATECHECK_SET_AB[button] = true
 	end
-	-- ActionButton essentials GOC hooks (AB hooks: OnCooldownDone, OnShow, OnHide, Update, UpdateUsable)
+	-- ActionButton essentials GOC hooks (AB hooks: OnCooldownDone, Update, UpdateUsable)
+	-- OnShow and OnHide handlers can prevent the cooldown frame from accepting secret durations
 	if button.cooldown then
 		if (GREYONCOOLDOWN_ONCOOLDOWNDONE_HOOKED_ABC == nil) then
 			GREYONCOOLDOWN_ONCOOLDOWNDONE_HOOKED_ABC = {}
@@ -729,20 +738,6 @@ function GreyOnCooldown:HookGOCActionButtonUpdate(button)
 		if not(GREYONCOOLDOWN_ONCOOLDOWNDONE_HOOKED_ABC[button]) then
 			button.cooldown:HookScript("OnCooldownDone", GreyOnCooldown.ButtonParentUpdateHookFunc)
 			GREYONCOOLDOWN_ONCOOLDOWNDONE_HOOKED_ABC[button] = true
-		end
-		if (GREYONCOOLDOWN_ONSHOW_HOOKED_ABC == nil) then
-			GREYONCOOLDOWN_ONSHOW_HOOKED_ABC = {}
-		end
-		if not(GREYONCOOLDOWN_ONSHOW_HOOKED_ABC[button]) then
-			button.cooldown:HookScript("OnShow", GreyOnCooldown.ButtonParentUpdateHookFunc)
-			GREYONCOOLDOWN_ONSHOW_HOOKED_ABC[button] = true
-		end
-		if (GREYONCOOLDOWN_ONHIDE_HOOKED_ABC == nil) then
-			GREYONCOOLDOWN_ONHIDE_HOOKED_ABC = {}
-		end
-		if not(GREYONCOOLDOWN_ONHIDE_HOOKED_ABC[button]) then
-			button.cooldown:HookScript("OnHide", GreyOnCooldown.ButtonParentUpdateHookFunc)
-			GREYONCOOLDOWN_ONHIDE_HOOKED_ABC[button] = true
 		end
 	end
 	if type(button.Update)=="function" then
@@ -786,7 +781,8 @@ function GreyOnCooldown:HookGOCPetActionButtonUpdate(button)
 		button.GOCUpdateCheck = PetActionButton_GreyOnCooldown_UpdateCheck
 		GREYONCOOLDOWN_UPDATECHECK_SET_AB[button] = true
 	end
-	-- PetActionButton essentials GOC hooks (AB hooks: OnCooldownDone, OnShow, OnHide, Update, UpdateCooldowns)
+	-- PetActionButton essentials GOC hooks (AB hooks: OnCooldownDone, UpdateCooldown or Update)
+	-- OnShow and OnHide handlers can prevent the cooldown frame from accepting secret durations
 	if button.cooldown then
 		if (GREYONCOOLDOWN_ONCOOLDOWNDONE_HOOKED_ABC == nil) then
 			GREYONCOOLDOWN_ONCOOLDOWNDONE_HOOKED_ABC = {}
@@ -795,30 +791,19 @@ function GreyOnCooldown:HookGOCPetActionButtonUpdate(button)
 			button.cooldown:HookScript("OnCooldownDone", GreyOnCooldown.ButtonParentUpdateHookFunc)
 			GREYONCOOLDOWN_ONCOOLDOWNDONE_HOOKED_ABC[button] = true
 		end
-		if (GREYONCOOLDOWN_ONSHOW_HOOKED_ABC == nil) then
-			GREYONCOOLDOWN_ONSHOW_HOOKED_ABC = {}
-		end
-		if not(GREYONCOOLDOWN_ONSHOW_HOOKED_ABC[button]) then
-			button.cooldown:HookScript("OnShow", GreyOnCooldown.ButtonParentUpdateHookFunc)
-			GREYONCOOLDOWN_ONSHOW_HOOKED_ABC[button] = true
-		end
-		if (GREYONCOOLDOWN_ONHIDE_HOOKED_ABC == nil) then
-			GREYONCOOLDOWN_ONHIDE_HOOKED_ABC = {}
-		end
-		if not(GREYONCOOLDOWN_ONHIDE_HOOKED_ABC[button]) then
-			button.cooldown:HookScript("OnHide", GreyOnCooldown.ButtonParentUpdateHookFunc)
-			GREYONCOOLDOWN_ONHIDE_HOOKED_ABC[button] = true
-		end
 	end
-	if type(button.Update)=="function" then
+	-- Some addons (like Bartender4) can call UpdateCooldown from both Update and PET_BAR_UPDATE_COOLDOWN
+	local updateMethod = type(button.UpdateCooldown) == "function" and "UpdateCooldown" or "Update"
+	if type(button[updateMethod])=="function" then
 		if (GREYONCOOLDOWN_UPDATE_HOOKED_AB == nil) then
 			GREYONCOOLDOWN_UPDATE_HOOKED_AB = {}
 		end
 		if not(GREYONCOOLDOWN_UPDATE_HOOKED_AB[button]) then
-			hooksecurefunc(button, "Update", GreyOnCooldown.ButtonUpdateHookFunc)
+			hooksecurefunc(button, updateMethod, GreyOnCooldown.ButtonUpdateHookFunc)
 			GREYONCOOLDOWN_UPDATE_HOOKED_AB[button] = true
 		end
 	end
+	-- Blizzard updates its pet buttons through PetActionBar:UpdateCooldowns()
 	if not(GREYONCOOLDOWN_UPDATECOOLDOWNS_HOOKED_PAB) then
 		if (PetActionBar ~= nil and type(PetActionBar.UpdateCooldowns) == "function") then
 			hooksecurefunc(PetActionBar, "UpdateCooldowns", function(self)
@@ -889,33 +874,12 @@ end
 -- Function to set hooks for SpellFlyout frame to detect the newly created SpellFlyoutButtons
 function GreyOnCooldown:HookGOCSpellFlyout()
 	if not(GREYONCOOLDOWN_SPELLFLYOUT_HOOKED) then
-		hooksecurefunc(SpellFlyout, "Toggle", function(self, flyoutButton, flyoutID, isActionBar, specID, showFullTooltip, reason)
-			if (not(self:IsShown()) and self.glyphActivating) then
+		hooksecurefunc(SpellFlyout, "Toggle", function(self, flyoutButton)
+			if (not(self:IsShown()) or self.flyoutButton ~= flyoutButton) then
 				return
 			end
-			if (not(self:IsShown()) and self.flyoutButton == nil) then
-				return
-			end
-			local offSpec = specID and (specID ~= 0)
-			local _, _, numSlots, isKnown = GetFlyoutInfo(flyoutID)
-			if ((not isKnown and not offSpec) or numSlots == 0) then
-				return
-			end
-			local numButtons = 0
-			for i = 1, numSlots do
-				local spellID, _, isKnownSlot, _, slotSpecID = GetFlyoutSlotInfo(flyoutID, i)
-				local visible = true
-				local petIndex, petName = GetCallPetSpellInfo(spellID)
-				if (isActionBar and petIndex and (not petName or petName == "")) then
-					visible = false
-				end
-				if (((not offSpec or slotSpecID == 0) and visible and isKnownSlot) or (offSpec and slotSpecID == specID)) then
-					local button = _G["SpellFlyoutPopupButton"..numButtons+1]
-					if (button ~= nil) then
-						GreyOnCooldown:HookGOCActionButtonUpdate(button)
-					end
-					numButtons = numButtons+1
-				end
+			for _, button in ipairs(self.buttons) do
+				GreyOnCooldown:HookGOCActionButtonUpdate(button)
 			end
 		end)
 		GREYONCOOLDOWN_SPELLFLYOUT_HOOKED = true
@@ -975,11 +939,8 @@ function GreyOnCooldown:HookGOCActionButtons()
 			GreyOnCooldown:HookGOCActionButtonUpdate(actionButton)
 		end
 	end
-	for i = 1, 40 do
-		local actionButton = _G["SpellFlyoutPopupButton"..i]
-		if (actionButton) then
-			GreyOnCooldown:HookGOCActionButtonUpdate(actionButton)
-		end
+	for _, actionButton in ipairs(SpellFlyout.buttons) do
+		GreyOnCooldown:HookGOCActionButtonUpdate(actionButton)
 	end
 	-- SpellFlyoutButtons are created dynamically as needed. This needs to be monitored to apply GOC hooks to new ones.
 	GreyOnCooldown:HookGOCSpellFlyout()
@@ -1067,11 +1028,6 @@ GreyOnCooldown.QueueLABButtonUpdate = function(button)
 	end
 end
 
--- Hook function to update the LAB ActionButton (self:GetParent())
-GreyOnCooldown.LABButtonParentUpdateHookFunc = function(self)
-	GreyOnCooldown.QueueLABButtonUpdate(self:GetParent())
-end
-
 -- Function to set the hooks for a new LAB ActionButton
 function GreyOnCooldown:HookGOCLABActionButtonUpdate(button)
 	if button == nil then return end
@@ -1089,7 +1045,9 @@ function GreyOnCooldown:HookGOCLABActionButtonUpdate(button)
 			self:HookGOCActionButtonUpdate(button)
 			-- Hook 'icon.SetVertexColor' (LABButton) function because we can't hook the local 'UpdateUsable' (LABButton) function
 			if button.icon and type(button.icon.SetVertexColor) == "function" then
-				hooksecurefunc(button.icon, "SetVertexColor", GreyOnCooldown.LABButtonParentUpdateHookFunc)
+				hooksecurefunc(button.icon, "SetVertexColor", function()
+					GreyOnCooldown.QueueLABButtonUpdate(button)
+				end)
 			end
 			self.LABButtonsTable[button] = true
 			button.GREYONCOOLDOWN_LAB_HOOKED_BT = true
@@ -1213,33 +1171,6 @@ function GreyOnCooldown:CheckAddonBT4()
 	end
 end
 
--- Function to get the name of an action button created by Dominos addon
-function GreyOnCooldown:DominosGetActionButtonName(id)
-	local DOMINOS_ADDON_NAME = Dominos ~= nil and type(Dominos.GetName) == "function" and Dominos:GetName() or "Dominos"
-	local DOMINOS_ACTION_BUTTON_NAME_TEMPLATE = DOMINOS_ADDON_NAME.."ActionButton%d"
-	if id <= 0 then
-		return
-	elseif id <= 24 then
-		return (DOMINOS_ACTION_BUTTON_NAME_TEMPLATE):format(id)
-	elseif id <= 36 then
-		return ("MultiBarRightActionButton%d"):format(id - 24)
-	elseif id <= 48 then
-		return ("MultiBarLeftActionButton%d"):format(id - 36)
-	elseif id <= 60 then
-		return ("MultiBarBottomRightActionButton%d"):format(id - 48)
-	elseif id <= 72 then
-		return ("MultiBarBottomLeftActionButton%d"):format(id - 60)
-	elseif id <= 132 then
-		return DOMINOS_ACTION_BUTTON_NAME_TEMPLATE:format(id)
-	elseif id <= 144 then
-		return ("MultiBar5ActionButton%d"):format(id - 132)
-	elseif id <= 156 then
-		return ("MultiBar6ActionButton%d"):format(id - 144)
-	elseif id <= 168 then
-		return ("MultiBar7ActionButton%d"):format(id - 156)
-	end
-end
-
 -- Function to fast-check if Dominos addon is present
 function GreyOnCooldown:CheckAddonDominos()
 	if (self.AddonDominosIsPresent == false) then
@@ -1255,12 +1186,10 @@ function GreyOnCooldown:CheckAddonDominos()
 							GreyOnCooldown:HookGOCActionButtonUpdate(button)
 						end
 					end
-					hooksecurefunc(Dominos.ActionButtons, "GetOrCreateActionButton", function(self, id, parent)
-						if (id) then
-							local buttonName = GreyOnCooldown:DominosGetActionButtonName(id)
-							if (buttonName) then
-								local button = _G[buttonName]
-								if (button) then
+					hooksecurefunc(Dominos.ActionButtons, "GetOrCreateActionButton", function(actionButtons)
+						if (actionButtons.buttons) then
+							for button in pairs(actionButtons.buttons) do
+								if not(GREYONCOOLDOWN_UPDATECHECK_SET_AB and GREYONCOOLDOWN_UPDATECHECK_SET_AB[button]) then
 									GreyOnCooldown:HookGOCActionButtonUpdate(button)
 								end
 							end

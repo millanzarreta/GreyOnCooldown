@@ -135,6 +135,9 @@ GreyOnCooldown.optionsTable = {
 								if (GreyOnCooldown:CheckAddonBT4()) then
 									GreyOnCooldown:HookGOCBT4PetActionButtons()
 								end
+								if (GreyOnCooldown:CheckAddonConsolePort()) then
+									GreyOnCooldown:HookGOCConsolePortPetActionButtons()
+								end
 							end
 						end
 					end

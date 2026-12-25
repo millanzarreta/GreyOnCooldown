@@ -2,7 +2,7 @@
 -- Addon: GreyOnCooldown                                        --
 --                                                              --
 -- Version: 2.0.3                                               --
--- WoW Game Version: 12.1.7                                     --
+-- WoW Game Version: 1.60.1                                     --
 -- Author: Millán - Sanguino                                    --
 --                                                              --
 -- License: GNU GENERAL PUBLIC LICENSE, Version 3, 29 June 2007 --
@@ -43,6 +43,7 @@ local C_Item_GetItemCooldown = C_Item.GetItemCooldown
 local C_Spell_IsSpellUsable = C_Spell.IsSpellUsable
 local C_Spell_GetSpellCooldown = C_Spell.GetSpellCooldown
 local C_Spell_GetSpellCooldownDuration = C_Spell.GetSpellCooldownDuration
+local C_Spell_IsAutoRepeatSpell = C_Spell.IsAutoRepeatSpell
 
 -- Default settings
 GreyOnCooldown.defaults = {
@@ -58,16 +59,16 @@ GreyOnCooldown.defaults = {
 
 -- Global variables
 GreyOnCooldown.VERSION = "2.0.3"
-GreyOnCooldown.GCD = 1.88
+GreyOnCooldown.GCD = 2.00
 GreyOnCooldown.NUM_ACTIONBAR_BUTTONS = NUM_ACTIONBAR_BUTTONS or 12
 GreyOnCooldown.NUM_PET_ACTION_SLOTS = NUM_PET_ACTION_SLOTS or 10
-GreyOnCooldown.RelatedActionSpells = {
-	[372608] = { 372610 },
-	[372610] = { 372608 },
-	[403092] = { 372608, 372610 },
-	[425782] = { 372608, 372610 },
-	[372606] = { 372608, 372610 }
-}
+GreyOnCooldown.WandSpellId = 5019
+GreyOnCooldown.IsWandShooting = false
+GreyOnCooldown.WandShootingMinGrace = 0.75
+GreyOnCooldown.WandShootingRefreshWindow = 0.50
+GreyOnCooldown.WandShootingCheckTime = 10
+GreyOnCooldown.LastWandShot = GetTime() - GreyOnCooldown.GCD - 1
+GreyOnCooldown.RelatedActionSpells = {}
 GreyOnCooldown.RegisteredActionSpells = {}
 GreyOnCooldown.CheckAddonsWindowTime = 90
 GreyOnCooldown.CheckAddonsTickTime = 4
@@ -75,10 +76,15 @@ GreyOnCooldown.CheckAddonsTicker = nil
 GreyOnCooldown.AddonLABIsPresent = nil
 GreyOnCooldown.AddonBT4IsPresent = nil
 GreyOnCooldown.AddonDominosIsPresent = nil
+GreyOnCooldown.AddonConsolePortIsPresent = nil
 GreyOnCooldown.LABButtonsTable = {}
 GreyOnCooldown.LABMethodHooks = {}
 GreyOnCooldown.LABPendingButtonUpdates = {}
 GreyOnCooldown.LABButtonUpdateScheduled = false
+GreyOnCooldown.ConsolePortPetRings = {}
+GreyOnCooldown.GamepadUIIsActive = false
+GreyOnCooldown.GamepadButtonsTable = {}
+GreyOnCooldown.GamepadActionBarKeys = { "topBar", "leftBar", "rightBar", "bottomBar", "stanceBar" }
 GreyOnCooldown.GOCLoadTimestamp = nil
 GreyOnCooldown.ACIaddonData = {
 	text = "GreyOnCooldown",
@@ -156,6 +162,9 @@ function GreyOnCooldown:RefreshConfig()
 				self:HookGOCPetActionButtons()
 				if (self:CheckAddonBT4()) then
 					self:HookGOCBT4PetActionButtons()
+				end
+				if (self:CheckAddonConsolePort()) then
+					self:HookGOCConsolePortPetActionButtons()
 				end
 				self:UpdateAllActionButtons()
 			end
@@ -274,6 +283,9 @@ function GreyOnCooldown:SlashCommand(str)
 						GreyOnCooldown:HookGOCPetActionButtons()
 						if (GreyOnCooldown:CheckAddonBT4()) then
 							GreyOnCooldown:HookGOCBT4PetActionButtons()
+						end
+						if (GreyOnCooldown:CheckAddonConsolePort()) then
+							GreyOnCooldown:HookGOCConsolePortPetActionButtons()
 						end
 					end
 				end
@@ -449,6 +461,15 @@ function GreyOnCooldown:UpdateAllActionButtons()
 				end
 			end
 		end
+		if (GreyOnCooldown:CheckAddonConsolePort()) then
+			for petRing in pairs(GreyOnCooldown.ConsolePortPetRings) do
+				for _, petActionButton in ipairs(petRing.Buttons) do
+					if (petActionButton.GOCUpdateCheck) then
+						petActionButton:GOCUpdateCheck()
+					end
+				end
+			end
+		end
 	end
 	if (GreyOnCooldown:CheckAddonLAB()) then
 		local LibActionButton = LibStub:GetLibrary("LibActionButton-1.0", true)
@@ -467,10 +488,18 @@ function GreyOnCooldown:UpdateAllActionButtons()
 			end
 		end
 	end
+	if (GreyOnCooldown.GamepadUIIsActive) then
+		for actionButton in pairs(GreyOnCooldown.GamepadButtonsTable) do
+			if (actionButton.GOCUpdateCheck) then
+				actionButton:GOCUpdateCheck()
+			end
+		end
+	end
 end
 
 -- Function to update the RegisteredActionSpells table (ActionButtons)
 GreyOnCooldown.UpdateActionButtonAction = function(button)
+	if not(button.GOCUpdateCheck) then return end
 	local action = button.action
 	if GreyOnCooldown.AddonLABIsPresent then
 		if (button._state_type == "action") then
@@ -479,7 +508,7 @@ GreyOnCooldown.UpdateActionButtonAction = function(button)
 			action = nil
 		end
 	end
-	if (action) then
+	if (action and action ~= 0) then
 		local actionInfoType, actionInfoID, actionInfoSubType = GetActionInfo(action)
 		if (actionInfoType == "spell" or actionInfoSubType == "spell" or actionInfoSubType == "pet") then
 			if (actionInfoID ~= button._actionSpellId) then
@@ -504,14 +533,12 @@ GreyOnCooldown.UpdateActionButtonAction = function(button)
 		end
 		button._actionSpellId = nil
 	end
-	if (button.GOCUpdateCheck) then
-		button:GOCUpdateCheck()
-	end
+	button:GOCUpdateCheck()
 end
 
 -- Function to update the RegisteredActionSpells table (PetActionButtons)
 GreyOnCooldown.UpdatePetActionButtonAction = function(button)
-	local index = button.index or button.id or (type(button.GetID)=="function" and button:GetID())
+	local index = button.index or button.id or button.petActionID or (type(button.GetID)=="function" and button:GetID())
 	if (index) then
 		local _, _, _, _, _, _, spellID = GetPetActionInfo(index)
 		if (spellID ~= nil) then
@@ -563,6 +590,9 @@ GreyOnCooldown.GOCActionButtonUpdateCheck = function(self, isOnGCD)
 			spellID = nil
 		end
 	end
+	if (spellID or action == 0) then
+		action = nil
+	end
 	if (action) then
 		if (GreyOnCooldown.db.profile.desaturateUnusableActions or GreyOnCooldown.db.profile.desaturateActionsWithoutResources) then
 			local isUsable, notEnoughMana = C_ActionBar_IsUsableAction(action)
@@ -597,12 +627,14 @@ GreyOnCooldown.GOCActionButtonUpdateCheck = function(self, isOnGCD)
 					duration = nil
 				end
 			else
-				if (isOnGCD == nil) then
+				if (isOnGCD == nil or (GreyOnCooldown.IsWandShooting and not isOnGCD)) then
 					local actionCooldownInfo = C_ActionBar_GetActionCooldown(action)
 					if actionCooldownInfo then
-						isOnGCD = actionCooldownInfo.isOnGCD or false
+						if (isOnGCD == nil) then
+							isOnGCD = actionCooldownInfo.isOnGCD or false
+						end
 						if not(isOnGCD) then
-							if actionInfoType ~= "spell" and actionInfoSubType~="spell" and actionInfoSubType~="pet" then
+							if (GreyOnCooldown.IsWandShooting or (actionInfoType ~= "spell" and actionInfoSubType ~= "spell" and actionInfoSubType ~= "pet")) then
 								useGCDCurve = true
 								isActive = actionCooldownInfo.isActive
 							end
@@ -617,7 +649,7 @@ GreyOnCooldown.GOCActionButtonUpdateCheck = function(self, isOnGCD)
 			if not(isOnGCD) then
 				local actionCooldownInfo = C_ActionBar_GetActionCooldown(action)
 				if actionCooldownInfo then
-					isOnGCD = actionCooldownInfo.isOnGCD or (not(issecretvalue(actionCooldownInfo.activeCategory)) and actionCooldownInfo.activeCategory == 2316) or false
+					isOnGCD = actionCooldownInfo.isOnGCD or false
 					if not(isOnGCD) then
 						local actionInfoType, _, actionInfoSubType = GetActionInfo(action)
 						if actionInfoType ~= "spell" and actionInfoSubType~="spell" and actionInfoSubType~="pet" then
@@ -642,14 +674,22 @@ GreyOnCooldown.GOCActionButtonUpdateCheck = function(self, isOnGCD)
 				return
 			end
 		end
+		local spellCooldownInfo
 		if (isOnGCD == nil) then
-			local spellCooldownInfo = C_Spell_GetSpellCooldown(spellID)
+			spellCooldownInfo = C_Spell_GetSpellCooldown(spellID)
 			if spellCooldownInfo then
-				isOnGCD = spellCooldownInfo.isOnGCD or (not(issecretvalue(spellCooldownInfo.activeCategory)) and spellCooldownInfo.activeCategory == 2316) or false
+				isOnGCD = spellCooldownInfo.isOnGCD or false
 			end
 		end
 		if not(isOnGCD) then
 			duration = C_Spell_GetSpellCooldownDuration(spellID, true)
+			if GreyOnCooldown.IsWandShooting and duration and duration:HasSecretValues() then
+				spellCooldownInfo = spellCooldownInfo or C_Spell_GetSpellCooldown(spellID)
+				if spellCooldownInfo then
+					useGCDCurve = true
+					isActive = spellCooldownInfo.isActive
+				end
+			end
 		end
 	end
 	if duration then
@@ -671,7 +711,7 @@ GreyOnCooldown.GOCActionButtonUpdateCheck = function(self, isOnGCD)
 					end
 				end
 			else
-				if (duration:GetRemainingDuration() > 0) then
+				if (duration:GetRemainingDuration() > 0 and (not GreyOnCooldown.IsWandShooting or duration:GetTotalDuration() > GreyOnCooldown.GCD)) then
 					self.icon:SetDesaturation(1)
 				else
 					self.icon:SetDesaturation(0)
@@ -685,7 +725,7 @@ end
 
 -- Main GOC PetActionButton Update function to desaturate the entire action icon when the spell is on cooldown or unusable
 GreyOnCooldown.GOCPetActionButtonUpdateCheck = function(self)
-	local index = self.index or self.id or (type(self.GetID)=="function" and self:GetID())
+	local index = self.index or self.id or self.petActionID or (type(self.GetID)=="function" and self:GetID())
 	if not(self.icon and index and GetPetActionInfo(index)) then return end
 	if (GreyOnCooldown.db.profile.desaturatePetActionButtons) then
 		if (GreyOnCooldown.db.profile.desaturateUnusableActions) then
@@ -700,6 +740,15 @@ GreyOnCooldown.GOCPetActionButtonUpdateCheck = function(self)
 		else
 			self.icon:SetDesaturation(0)
 		end
+	else
+		self.icon:SetDesaturation(0)
+	end
+end
+
+-- GOC Update function for the button that opens GamepadPetSpellFlyout (it only represents a pet action when the pet has a single spell)
+GreyOnCooldown.GOCGamepadPetSpellButtonUpdateCheck = function(self)
+	if (self.petActionID) then
+		GreyOnCooldown.GOCPetActionButtonUpdateCheck(self)
 	else
 		self.icon:SetDesaturation(0)
 	end
@@ -772,13 +821,13 @@ function GreyOnCooldown:HookGOCActionButtonUpdate(button)
 end
 
 -- Function that establishes the needed GOC hooks for an PetActionButton
-function GreyOnCooldown:HookGOCPetActionButtonUpdate(button)
+function GreyOnCooldown:HookGOCPetActionButtonUpdate(button, independentUpdates, updateCheck)
 	-- Establish the main GOC PetActionButton Update function
 	if (GREYONCOOLDOWN_UPDATECHECK_SET_AB == nil) then
 		GREYONCOOLDOWN_UPDATECHECK_SET_AB = {}
 	end
 	if not(GREYONCOOLDOWN_UPDATECHECK_SET_AB[button]) then
-		button.GOCUpdateCheck = PetActionButton_GreyOnCooldown_UpdateCheck
+		button.GOCUpdateCheck = updateCheck or PetActionButton_GreyOnCooldown_UpdateCheck
 		GREYONCOOLDOWN_UPDATECHECK_SET_AB[button] = true
 	end
 	-- PetActionButton essentials GOC hooks (AB hooks: OnCooldownDone, UpdateCooldown or Update)
@@ -803,26 +852,43 @@ function GreyOnCooldown:HookGOCPetActionButtonUpdate(button)
 			GREYONCOOLDOWN_UPDATE_HOOKED_AB[button] = true
 		end
 	end
-	-- Blizzard updates its pet buttons through PetActionBar:UpdateCooldowns()
-	if not(GREYONCOOLDOWN_UPDATECOOLDOWNS_HOOKED_PAB) then
-		if (PetActionBar ~= nil and type(PetActionBar.UpdateCooldowns) == "function") then
-			hooksecurefunc(PetActionBar, "UpdateCooldowns", function(self)
-				for i = 1, GreyOnCooldown.NUM_PET_ACTION_SLOTS do
-					local butt = self.actionButtons[i]
-					if butt then
-						GreyOnCooldown.UpdatePetActionButtonAction(butt)
-					end
-				end
-			end)
-			GREYONCOOLDOWN_UPDATECOOLDOWNS_HOOKED_PAB = true
+	if (independentUpdates) then
+		-- Gamepad pet flyouts and ConsolePort PetRings handle their own updates and can be reused for different pet actions
+		if type(button.UpdateUsable)=="function" then
+			if (GREYONCOOLDOWN_UPDATEUSABLE_HOOKED_AB == nil) then
+				GREYONCOOLDOWN_UPDATEUSABLE_HOOKED_AB = {}
+			end
+			if not(GREYONCOOLDOWN_UPDATEUSABLE_HOOKED_AB[button]) then
+				hooksecurefunc(button, "UpdateUsable", GreyOnCooldown.ButtonUpdateHookFunc)
+				GREYONCOOLDOWN_UPDATEUSABLE_HOOKED_AB[button] = true
+			end
 		end
+		button:GOCUpdateCheck()
+	else
+		-- Blizzard updates its pet buttons through PetActionBar:UpdateCooldowns()
+		if not(GREYONCOOLDOWN_UPDATECOOLDOWNS_HOOKED_PAB) then
+			if (PetActionBar ~= nil and type(PetActionBar.UpdateCooldowns) == "function") then
+				hooksecurefunc(PetActionBar, "UpdateCooldowns", function(self)
+					for i = 1, GreyOnCooldown.NUM_PET_ACTION_SLOTS do
+						local butt = self.actionButtons[i]
+						if butt then
+							GreyOnCooldown.UpdatePetActionButtonAction(butt)
+						end
+					end
+				end)
+				GREYONCOOLDOWN_UPDATECOOLDOWNS_HOOKED_PAB = true
+			end
+		end
+		GreyOnCooldown.UpdatePetActionButtonAction(button)
 	end
-	GreyOnCooldown.UpdatePetActionButtonAction(button)
 end
 
 -- Function to handle the SPELL_UPDATE_COOLDOWN event
 function GreyOnCooldown:SPELL_UPDATE_COOLDOWN(spellID, baseSpellID)
 	if (spellID ~= nil) then
+		if spellID == GreyOnCooldown.WandSpellId then
+			GreyOnCooldown.LastWandShot = GetTime()
+		end
 		if (GreyOnCooldown.RegisteredActionSpells[spellID]) then
 			local spellCooldownInfo = C_Spell_GetSpellCooldown(spellID)
 			if (spellCooldownInfo) then
@@ -868,6 +934,68 @@ function GreyOnCooldown:SPELL_UPDATE_COOLDOWN(spellID, baseSpellID)
 				end
 			end
 		end
+	end
+end
+
+-- Function to handle the end of the wand shooting grace period
+function GreyOnCooldown:WandShootingGraceTimerFunc()
+	GreyOnCooldown.WandShootingGraceTimer = nil
+	GreyOnCooldown:CheckWandShooting()
+end
+
+-- Function to check if the wand is shooting and update its state
+function GreyOnCooldown:CheckWandShooting()
+	local isShooting = C_Spell_IsAutoRepeatSpell(GreyOnCooldown.WandSpellId)
+	if isShooting then
+		GreyOnCooldown.IsWandShooting = true
+		if not GreyOnCooldown.CheckWandShootingTicker then
+			GreyOnCooldown.CheckWandShootingTicker = C_Timer.NewTicker(GreyOnCooldown.WandShootingCheckTime, GreyOnCooldown.CheckWandShooting)
+		end
+	elseif GreyOnCooldown.IsWandShooting then
+		local remaining = GreyOnCooldown.GCD - (GetTime() - GreyOnCooldown.LastWandShot)
+		if (remaining > 0) then
+			if not GreyOnCooldown.WandShootingGraceTimer then
+				GreyOnCooldown.WandShootingGraceTimer = C_Timer.NewTimer(remaining, GreyOnCooldown.WandShootingGraceTimerFunc)
+			end
+		else
+			GreyOnCooldown.IsWandShooting = false
+			if GreyOnCooldown.CheckWandShootingTicker then
+				GreyOnCooldown.CheckWandShootingTicker:Cancel()
+				GreyOnCooldown.CheckWandShootingTicker = nil
+			end
+		end
+	end
+end
+
+-- Function to handle the START_AUTOREPEAT_SPELL event
+function GreyOnCooldown:START_AUTOREPEAT_SPELL()
+	local wasShooting = self.IsWandShooting
+	self:CheckWandShooting()
+	if (not wasShooting and self.IsWandShooting and (GetTime() - self.LastWandShot) <= self.WandShootingRefreshWindow) then
+		self:UpdateAllActionButtons()
+	end
+end
+
+-- Function to handle the STOP_AUTOREPEAT_SPELL event
+function GreyOnCooldown:STOP_AUTOREPEAT_SPELL()
+	if self.IsWandShooting then
+		self.LastWandShot = math.max(self.LastWandShot, GetTime() - self.GCD + self.WandShootingMinGrace)
+	end
+	self:CheckWandShooting()
+end
+
+-- Function to handle the INPUT_DEVICE_INTERFACE_TRANSITION event (GamepadUI enabled/disabled)
+function GreyOnCooldown:INPUT_DEVICE_INTERFACE_TRANSITION(newMode)
+	local isGamepadUIActive = newMode == Enum.InputDeviceInterfaceType.Gamepad
+	if (isGamepadUIActive == self.GamepadUIIsActive) then return end
+	self.GamepadUIIsActive = isGamepadUIActive
+	if (isGamepadUIActive) then
+		self:HookGOCGamepadActionButtons()
+		if (self.db.profile.desaturatePetActionButtons) then
+			self:HookGOCGamepadPetActionButtons()
+		end
+	else
+		self:ReleaseGOCGamepadActionButtons()
 	end
 end
 
@@ -958,6 +1086,155 @@ function GreyOnCooldown:HookGOCPetActionButtons()
 			GreyOnCooldown:HookGOCPetActionButtonUpdate(petActionButton)
 		end
 	end
+	if (GreyOnCooldown.GamepadUIIsActive) then
+		GreyOnCooldown:HookGOCGamepadPetActionButtons()
+	end
+end
+
+-- Function to check if the Blizzard GamepadUI is enabled
+function GreyOnCooldown:IsGamepadUIEnabled()
+	return (C_InputInterfaceStyle.GetCurrentStyle() == Enum.InputDeviceInterfaceType.Gamepad)
+end
+
+-- Function to get the Blizzard GamepadUI action bars table
+function GreyOnCooldown:GetGamepadActionBars()
+	return (GamepadMainActionBarFrame ~= nil and GamepadMainActionBarFrame.PageUnit ~= nil and GamepadMainActionBarFrame.PageUnit.actionBars or nil)
+end
+
+-- Function to set hooks for GamepadSpellFlyout frame to detect the newly created GamepadSpellFlyoutButtons
+function GreyOnCooldown:HookGOCGamepadSpellFlyout()
+	if not(GREYONCOOLDOWN_GAMEPADSPELLFLYOUT_HOOKED) then
+		if (GamepadSpellFlyout ~= nil and type(GamepadSpellFlyout.Toggle) == "function") then
+			hooksecurefunc(GamepadSpellFlyout, "Toggle", function(self, flyoutButton)
+				if (not(GreyOnCooldown.GamepadUIIsActive) or not(self:IsShown()) or self.flyoutButton ~= flyoutButton) then
+					return
+				end
+				for _, button in ipairs(self.buttons) do
+					GreyOnCooldown.GamepadButtonsTable[button] = true
+					GreyOnCooldown:HookGOCActionButtonUpdate(button)
+				end
+			end)
+			GREYONCOOLDOWN_GAMEPADSPELLFLYOUT_HOOKED = true
+		end
+	end
+end
+
+-- Function to iterate through GamepadActionButtons and hook them (reserved and non-action buttons are excluded)
+function GreyOnCooldown:HookGOCGamepadActionButtons()
+	local actionBars = GreyOnCooldown:GetGamepadActionBars()
+	if (actionBars == nil) then return end
+	for _, actionBarKey in ipairs(GreyOnCooldown.GamepadActionBarKeys) do
+		local actionBar = actionBars[actionBarKey]
+		if (actionBar and actionBar.actionButtons) then
+			for _, actionButton in ipairs(actionBar.actionButtons) do
+				if not(actionButton.pageUnitSlotID and GamepadActionBarBindingUtil.IsReservedPageUnitSlotID(actionButton.pageUnitSlotID)) then
+					GreyOnCooldown.GamepadButtonsTable[actionButton] = true
+					GreyOnCooldown:HookGOCActionButtonUpdate(actionButton)
+				end
+			end
+		end
+	end
+	if (GamepadSpellFlyout ~= nil and GamepadSpellFlyout.buttons ~= nil) then
+		for _, actionButton in ipairs(GamepadSpellFlyout.buttons) do
+			GreyOnCooldown.GamepadButtonsTable[actionButton] = true
+			GreyOnCooldown:HookGOCActionButtonUpdate(actionButton)
+		end
+	end
+	-- GamepadSpellFlyoutButtons are created dynamically as needed. This needs to be monitored to apply GOC hooks to new ones.
+	GreyOnCooldown:HookGOCGamepadSpellFlyout()
+end
+
+-- Function to hook the current pet actions and spells after Blizzard has populated the flyout
+GreyOnCooldown.UpdateGamepadPetFlyoutButtons = function(flyout)
+	if not(GreyOnCooldown.GamepadUIIsActive) then return end
+	for _, button in ipairs(flyout.buttons) do
+		if (button.petActionID and button:IsShown()) then
+			if (button.GOCUpdateCheck) then
+				button:GOCUpdateCheck()
+			elseif (GreyOnCooldown.db.profile.desaturatePetActionButtons) then
+				GreyOnCooldown.GamepadButtonsTable[button] = true
+				GreyOnCooldown:HookGOCPetActionButtonUpdate(button, true)
+			end
+		end
+	end
+end
+
+-- Function to set hooks for GamepadPetActionFlyout and GamepadPetSpellFlyout
+function GreyOnCooldown:HookGOCGamepadPetFlyout(flyout)
+	if not(flyout and type(flyout.UpdateButtons) == "function") then return end
+	if (GREYONCOOLDOWN_PETFLYOUT_HOOKED == nil) then
+		GREYONCOOLDOWN_PETFLYOUT_HOOKED = {}
+	end
+	if not(GREYONCOOLDOWN_PETFLYOUT_HOOKED[flyout]) then
+		hooksecurefunc(flyout, "UpdateButtons", GreyOnCooldown.UpdateGamepadPetFlyoutButtons)
+		GREYONCOOLDOWN_PETFLYOUT_HOOKED[flyout] = true
+	end
+	if (flyout:IsVisible()) then
+		GreyOnCooldown.UpdateGamepadPetFlyoutButtons(flyout)
+	end
+end
+
+-- Function to hook the button that opens GamepadPetSpellFlyout (it becomes the pet spell itself when the pet has a single spell)
+function GreyOnCooldown:HookGOCGamepadPetSpellFlyoutButton()
+	local className = UnitClassBase("player")
+	if (className ~= "HUNTER" and className ~= "WARLOCK") then return end
+	local button = GamepadMainActionBarFrame ~= nil and GamepadMainActionBarFrame.PageUnit ~= nil and GamepadMainActionBarFrame.PageUnit.RightClassAction
+	if not(button and button.icon) then return end
+	GreyOnCooldown.GamepadButtonsTable[button] = true
+	GreyOnCooldown:HookGOCPetActionButtonUpdate(button, true, GreyOnCooldown.GOCGamepadPetSpellButtonUpdateCheck)
+	-- Hook 'icon.SetVertexColor' because Blizzard replaces the 'UpdateUsable' function each time the button changes between single and multiple spells
+	if not(GREYONCOOLDOWN_GAMEPADPETSPELLFLYOUTBUTTON_HOOKED) then
+		hooksecurefunc(button.icon, "SetVertexColor", GreyOnCooldown.ButtonParentUpdateHookFunc)
+		GREYONCOOLDOWN_GAMEPADPETSPELLFLYOUTBUTTON_HOOKED = true
+	end
+	return button
+end
+
+-- Function to iterate through GamepadPetActionButtons (GamepadPossessBar) and hook them, and to set hooks for the gamepad pet flyouts
+function GreyOnCooldown:HookGOCGamepadPetActionButtons()
+	GreyOnCooldown:HookGOCGamepadPetFlyout(GamepadPetActionFlyout)
+	GreyOnCooldown:HookGOCGamepadPetFlyout(GamepadPetSpellFlyout)
+	local petSpellFlyoutButton = GreyOnCooldown:HookGOCGamepadPetSpellFlyoutButton()
+	local actionBars = GreyOnCooldown:GetGamepadActionBars()
+	local possessBar = actionBars and actionBars.possessBar
+	if (possessBar == nil or possessBar.actionButtons == nil) then return end
+	for _, petActionButton in ipairs(possessBar.actionButtons) do
+		GreyOnCooldown.GamepadButtonsTable[petActionButton] = true
+		GreyOnCooldown:HookGOCPetActionButtonUpdate(petActionButton)
+	end
+	-- Blizzard updates its gamepad pet buttons through GamepadPossessBar:UpdateCooldowns() (also used to update the GamepadPetSpellFlyout button)
+	if not(GREYONCOOLDOWN_UPDATECOOLDOWNS_HOOKED_GPAB) then
+		if (type(possessBar.UpdateCooldowns) == "function") then
+			hooksecurefunc(possessBar, "UpdateCooldowns", function(self)
+				if not(GreyOnCooldown.GamepadUIIsActive and GreyOnCooldown.db.profile.desaturatePetActionButtons) then return end
+				for _, butt in ipairs(self.actionButtons) do
+					GreyOnCooldown.UpdatePetActionButtonAction(butt)
+				end
+				if (petSpellFlyoutButton) then
+					GreyOnCooldown.ButtonUpdateHookFunc(petSpellFlyoutButton)
+				end
+			end)
+			GREYONCOOLDOWN_UPDATECOOLDOWNS_HOOKED_GPAB = true
+		end
+	end
+end
+
+-- Function to release the GamepadActionButtons when the GamepadUI is disabled (hooks remain, but they do nothing without GOCUpdateCheck)
+function GreyOnCooldown:ReleaseGOCGamepadActionButtons()
+	for button in pairs(GreyOnCooldown.GamepadButtonsTable) do
+		if (button._actionSpellId and GreyOnCooldown.RegisteredActionSpells[button._actionSpellId]) then
+			GreyOnCooldown.RegisteredActionSpells[button._actionSpellId][button] = nil
+		end
+		button._actionSpellId = nil
+		button.GOCUpdateCheck = nil
+		if (GREYONCOOLDOWN_UPDATECHECK_SET_AB ~= nil) then
+			GREYONCOOLDOWN_UPDATECHECK_SET_AB[button] = nil
+		end
+		if (button.icon) then
+			button.icon:SetDesaturation(0)
+		end
+	end
+	table.wipe(GreyOnCooldown.GamepadButtonsTable)
 end
 
 -- GreyOnCooldown MainFunction
@@ -981,23 +1258,41 @@ function GreyOnCooldown:MainFunction()
 		if not(GreyOnCooldown.frame:IsEventRegistered("SPELL_UPDATE_COOLDOWN")) then
 			GreyOnCooldown.frame:RegisterEvent("SPELL_UPDATE_COOLDOWN")
 		end
+		-- Register START_AUTOREPEAT_SPELL and STOP_AUTOREPEAT_SPELL events
+		if not(GreyOnCooldown.frame:IsEventRegistered("START_AUTOREPEAT_SPELL")) then
+			GreyOnCooldown.frame:RegisterEvent("START_AUTOREPEAT_SPELL")
+		end
+		if not(GreyOnCooldown.frame:IsEventRegistered("STOP_AUTOREPEAT_SPELL")) then
+			GreyOnCooldown.frame:RegisterEvent("STOP_AUTOREPEAT_SPELL")
+		end
+		-- Register the INPUT_DEVICE_INTERFACE_TRANSITION event to detect when the GamepadUI is enabled/disabled
+		if not(GreyOnCooldown.frame:IsEventRegistered("INPUT_DEVICE_INTERFACE_TRANSITION")) then
+			GreyOnCooldown.frame:RegisterEvent("INPUT_DEVICE_INTERFACE_TRANSITION")
+		end
 		-- Main ActionButtons
 		GreyOnCooldown:HookGOCActionButtons()
+		-- Handle GamepadActionButtons (only when the GamepadUI is enabled)
+		GreyOnCooldown.GamepadUIIsActive = GreyOnCooldown:IsGamepadUIEnabled()
+		if (GreyOnCooldown.GamepadUIIsActive) then
+			GreyOnCooldown:HookGOCGamepadActionButtons()
+		end
 		-- Handle PetActionButtons
 		if (GreyOnCooldown.db.profile.desaturatePetActionButtons) then
 			GreyOnCooldown:HookGOCPetActionButtons()
 		end
-		-- Check for the presence of addons (LAB, BT4 and Dominos)
+		-- Check for the presence of addons (LAB, BT4, Dominos and ConsolePort)
 		GreyOnCooldown:CheckAddonLAB()
 		GreyOnCooldown:CheckAddonBT4()
 		GreyOnCooldown:CheckAddonDominos()
+		GreyOnCooldown:CheckAddonConsolePort()
 		-- Create a ticker to periodically check for the presence of addons
-		if (GreyOnCooldown.AddonLABIsPresent == nil or GreyOnCooldown.AddonBT4IsPresent == nil or GreyOnCooldown.AddonDominosIsPresent == nil) then
+		if (GreyOnCooldown.AddonLABIsPresent == nil or GreyOnCooldown.AddonBT4IsPresent == nil or GreyOnCooldown.AddonDominosIsPresent == nil or GreyOnCooldown.AddonConsolePortIsPresent == nil) then
 			GreyOnCooldown.CheckAddonsTicker = C_Timer.NewTicker(GreyOnCooldown.CheckAddonsTickTime, function()
 				GreyOnCooldown:CheckAddonLAB()
 				GreyOnCooldown:CheckAddonBT4()
 				GreyOnCooldown:CheckAddonDominos()
-				if (GreyOnCooldown.AddonLABIsPresent ~= nil and GreyOnCooldown.AddonBT4IsPresent ~= nil and GreyOnCooldown.AddonDominosIsPresent ~= nil) then
+				GreyOnCooldown:CheckAddonConsolePort()
+				if (GreyOnCooldown.AddonLABIsPresent ~= nil and GreyOnCooldown.AddonBT4IsPresent ~= nil and GreyOnCooldown.AddonDominosIsPresent ~= nil and GreyOnCooldown.AddonConsolePortIsPresent ~= nil) then
 					GreyOnCooldown.CheckAddonsTicker:Cancel()
 					GreyOnCooldown.CheckAddonsTicker = nil
 				end
@@ -1166,6 +1461,63 @@ function GreyOnCooldown:CheckAddonBT4()
 			end
 		else
 			self.AddonBT4IsPresent = false
+			return false
+		end
+	end
+end
+
+-- Function to hook the buttons of a ConsolePort PetRing
+function GreyOnCooldown:HookGOCConsolePortPetRing(petRing)
+	for _, petActionButton in ipairs(petRing.Buttons) do
+		GreyOnCooldown:HookGOCPetActionButtonUpdate(petActionButton, true)
+	end
+end
+
+-- Function to iterate through ConsolePort PetRings and hook them
+function GreyOnCooldown:HookGOCConsolePortPetActionButtons()
+	if not(GREYONCOOLDOWN_CPPETRING_ONLOAD_HOOKED) then
+		-- Only the first PetRing is named ConsolePortBarPetRing (the others are named ConsolePortBarPetRing<id>)
+		if (ConsolePortBarManager) then
+			for _, child in ipairs({ConsolePortBarManager:GetChildren()}) do
+				local name = child:GetName()
+				if (name and name:match("^ConsolePortBarPetRing") and child.Buttons) then
+					GreyOnCooldown.ConsolePortPetRings[child] = true
+				end
+			end
+		end
+		if (CPPetRing ~= nil and type(CPPetRing.OnLoad) == "function") then
+			-- PetRings can be created later (when changing the ConsolePort action bar layout)
+			hooksecurefunc(CPPetRing, "OnLoad", function(self)
+				GreyOnCooldown.ConsolePortPetRings[self] = true
+				GreyOnCooldown:HookGOCConsolePortPetRing(self)
+			end)
+			GREYONCOOLDOWN_CPPETRING_ONLOAD_HOOKED = true
+		end
+	end
+	for petRing in pairs(GreyOnCooldown.ConsolePortPetRings) do
+		GreyOnCooldown:HookGOCConsolePortPetRing(petRing)
+	end
+end
+
+-- Function to fast-check if ConsolePort_Bar addon is present
+function GreyOnCooldown:CheckAddonConsolePort()
+	if (self.AddonConsolePortIsPresent == false) then
+		return false
+	elseif (self.AddonConsolePortIsPresent) then
+		return true
+	else
+		if ((self.GOCLoadTimestamp == nil) or ((GetTime() - self.GOCLoadTimestamp) < self.CheckAddonsWindowTime)) then
+			if (ConsolePort ~= nil and CPPetRing ~= nil and type(CPPetRing.OnLoad) == "function") then
+				if (GreyOnCooldown.db.profile.desaturatePetActionButtons) then
+					GreyOnCooldown:HookGOCConsolePortPetActionButtons()
+				end
+				self.AddonConsolePortIsPresent = true
+				return true
+			else
+				return false
+			end
+		else
+			self.AddonConsolePortIsPresent = false
 			return false
 		end
 	end
